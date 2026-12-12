@@ -1,0 +1,5 @@
+author_handle = "NarkyBark"
+details = """
+Open Lyrics from the Now Playing or song context menu, or choose Music > Lyrics. Timed lyrics highlight the current line and scroll with playback. Turn the click wheel to scroll manually, then press Center to return to the current line.
+
+Lyrics reads embedded MP4 lyrics and ID3v2 SYLT and USLT tags. You can also place a file named Artist - Title.lrc or Title.lrc in /Lyrics/ on the iPod. The screen title tells you whether the lyrics are synced."""

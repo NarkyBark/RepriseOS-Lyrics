@@ -1,13 +1,13 @@
 id = "lyrics"
 name = "Lyrics"
-description = "Embedded (MP4 and ID3v2 SYLT/USLT) and synced .lrc lyrics viewer with word wrap, international glyph support, and Synced/Unsynced title indicator."
+description = "View embedded lyrics or synchronized .lrc files and follow the current line during playback."
 version = "0.4.0"
 author = "HonkyKong"
 license = "GPL-3.0-only"
 api = "2.6"
 stability = "beta"
 category = "media"
-repository = "https://github.com/aurelian-th/ipod-things"
+repository = "https://github.com/NarkyBark/RepriseOS-Lyrics"
 note = "Unofficial RepriseOS port of Lyrics 0.3.3 by 0xAu, ported from 0.3.1"
 
 [[module]]
