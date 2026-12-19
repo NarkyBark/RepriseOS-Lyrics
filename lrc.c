@@ -259,6 +259,11 @@ static uint32_t glyph_width_px(const char *s, size_t bytes)
 
 uint32_t lrc_build_wrap(struct lrc_state *st, uint32_t max_px)
 {
+    return lrc_wrap_measured(st, max_px, NULL);
+}
+
+uint32_t lrc_wrap_measured(struct lrc_state *st, uint32_t max_px, lrc_measure_fn measure)
+{
     if (!st)
         return 0U;
     if (max_px < 40U)
@@ -295,7 +300,7 @@ uint32_t lrc_build_wrap(struct lrc_state *st, uint32_t max_px)
 
             while (text[cur] != '\0') {
                 size_t cb = utf8_char_bytes(text + cur);
-                uint32_t gw = glyph_width_px(text + cur, cb);
+                uint32_t gw = measure ? measure(text, text + cur, cb) : glyph_width_px(text + cur, cb);
                 if (width_px + gw > max_px && cur > start)
                     break;
                 width_px += gw;

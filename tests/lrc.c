@@ -141,6 +141,26 @@ static void test_candidates_and_sanitize(void)
     assert(strcmp(paths[1], "Fix You.lrc") == 0);
 }
 
+static uint32_t wide_glyph(const char *line, const char *ch, size_t bytes)
+{
+    assert(ch >= line);
+    assert(bytes == 1U || bytes == 2U);
+    return 16U;
+}
+
+static void test_font_reflow(void)
+{
+    static const char sample[] = "[00:01.00]abécdé\n[00:02.00]ok\n";
+    struct lrc_state st;
+    assert(lrc_parse(&st, sample, sizeof(sample) - 1U) == 2U);
+    assert(lrc_wrap_measured(&st, 40, wide_glyph) == 4U);
+    assert(st.rows[1].offset == 2U && st.rows[1].len == 3U);
+    assert(lrc_scroll_for_line(&st, 0) == LRC_LINE_HEIGHT);
+    assert(lrc_scroll_for_line(&st, 1) == 3 * LRC_LINE_HEIGHT);
+    assert(lrc_wrap_measured(&st, 120, wide_glyph) == 2U);
+    assert(lrc_scroll_for_line(&st, 1) == LRC_LINE_HEIGHT);
+}
+
 static void test_word_wrap_and_utf8(void)
 {
     static const char sample[] =
@@ -416,6 +436,7 @@ int main(void)
     test_parse_unsynced_and_offset_clamp();
     test_playback_sync_and_manual_hold();
     test_candidates_and_sanitize();
+    test_font_reflow();
     test_word_wrap_and_utf8();
     test_embedded_mp4_and_id3();
     test_enc0_utf8_cp1252_bom_nfd_and_emoji();

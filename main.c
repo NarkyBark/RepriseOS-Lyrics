@@ -24,6 +24,106 @@ struct legacy_path {
 static rv_extension_handle self;
 static struct lrc_state *state;
 static struct rv_timer *tick_timer;
+static void *lyrics_controller;
+static unsigned wake_ticks;
+
+enum { FONT_KEY = 1, SIZE_KEY, COLOR_KEY };
+enum { AUTO_SIZE, NORMAL_SIZE, LARGE_SIZE };
+static const rv_text_id fonts[] = {RV_TEXT(sans), RV_TEXT(serif)};
+static const rv_text_id sizes[] = {RV_TEXT(auto), RV_TEXT(normal), RV_TEXT(large)};
+static const rv_text_id colors[] = {
+    RV_TEXT(theme), RV_TEXT(blue), RV_TEXT(green), RV_TEXT(purple), RV_TEXT(red)
+};
+static const struct rv_setting settings[] = {
+    RV_SETTING_CHOICE(FONT_KEY, RV_TEXT(font), 0, fonts),
+    RV_SETTING_CHOICE(SIZE_KEY, RV_TEXT(size), AUTO_SIZE, sizes),
+    RV_SETTING_CHOICE(COLOR_KEY, RV_TEXT(color), 0, colors),
+};
+static const struct rv_row appearance[] = {
+    RV_ROW_SETTING(RV_TEXT(font), FONT_KEY),
+    RV_ROW_SETTING(RV_TEXT(size), SIZE_KEY),
+    RV_ROW_SETTING(RV_TEXT(color), COLOR_KEY),
+};
+
+struct glyph {
+    uint16_t offset;
+    uint8_t advance;
+    int8_t left;
+};
+#include "serif.h"
+
+static int use_serif, font_size, color_index, layout_width;
+
+static int serif_line(const char *line)
+{
+    if (!use_serif)
+        return 0;
+    for (; *line; line++)
+        if (*line < 32 || *line > 126)
+            return 0;
+    return 1;
+}
+
+static const struct glyph *glyph_for(char c, int large)
+{
+    return &serif[large * 95 + c - 32];
+}
+
+/* Called in draw, where the firmware can measure its fonts. */
+static uint32_t measure_char(const char *line, const char *ch, size_t bytes)
+{
+    if (serif_line(line))
+        return glyph_for(*ch, font_size == LARGE_SIZE)->advance;
+    char text[5] = {0};
+    memcpy(text, ch, bytes);
+    return rv_gfx_measure(font_size == LARGE_SIZE ? RV_FONT_LARGE : RV_FONT_TEXT, text);
+}
+
+static int serif_width(const char *text, int large)
+{
+    int width = 0;
+    while (*text)
+        width += glyph_for(*text++, large)->advance;
+    return width;
+}
+
+static rv_color lyric_color(const struct rv_canvas *canvas, int active)
+{
+    static const rv_color on_light[] = {0xff1557b0, 0xff146b38, 0xff7836aa, 0xffb02034};
+    static const rv_color on_dark[] = {0xff80bdff, 0xff74e69c, 0xffd5a1ff, 0xffff9090};
+    if (color_index < 1 || color_index > (int)RV_COUNT(on_light))
+        return canvas->colors[active ? RV_CANVAS_ACCENT : RV_CANVAS_PARAGRAPH];
+    rv_color bg = canvas->colors[RV_CANVAS_BACKGROUND];
+    unsigned light = 3 * ((bg >> 16) & 255) + 6 * ((bg >> 8) & 255) + (bg & 255);
+    rv_color ink = (light >= 1280 ? on_light : on_dark)[color_index - 1];
+    return active ? rv_gfx_mix(ink, canvas->colors[RV_CANVAS_TEXT], 140) : ink;
+}
+
+static void draw_lyric(const struct rv_canvas *canvas, int y, const char *text,
+                       int is_serif, int active, int single)
+{
+    int large = font_size == LARGE_SIZE;
+    int width = canvas->width - 20;
+    if (font_size == AUTO_SIZE && active && single)
+        large = (is_serif ? serif_width(text, 1) : rv_gfx_measure(RV_FONT_LARGE, text))
+                <= width - 8;
+    rv_color ink = lyric_color(canvas, active);
+    if (!is_serif) {
+        struct rv_rect rect = {10, y, width, LRC_LINE_HEIGHT};
+        rv_gfx_text_in(&rect, large ? RV_FONT_LARGE : RV_FONT_TEXT, ink, text, RV_ALIGN_CENTER);
+        return;
+    }
+    int x = (canvas->width - serif_width(text, large)) / 2;
+    while (*text) {
+        const struct glyph *g = glyph_for(*text, large);
+        const uint8_t *mask = masks + g->offset;
+        int height = mask[16]; /* BMap bottom, top is zero */
+        if (*text != ' ')
+            rv_gfx_bmap_rows(x + g->left, y + (LRC_LINE_HEIGHT - height) / 2, mask, height, ink);
+        x += g->advance;
+        text++;
+    }
+}
 
 static void copy_field(char *dst, size_t cap, const char *src)
 {
@@ -247,6 +347,7 @@ static void load_for_item(struct lrc_state *st, const void *item)
     char *lrc_buf;
     size_t count;
 
+    layout_width = 0;
     lrc_state_reset(st);
     st->song_title[0] = '\0';
     st->song_artist[0] = '\0';
@@ -306,10 +407,10 @@ static struct rv_screen screens[];
 
 static void update_screen_title(const struct lrc_state *st)
 {
-    const char *title = "Lyrics";
+    rv_text_id title = RV_TEXT_MANIFEST_NAME;
 
     if (st && st->row_count > 0U)
-        title = st->has_synced_timestamps ? "Synced Lyrics" : "Unsynced Lyrics";
+        title = st->has_synced_timestamps ? RV_TEXT(synced) : RV_TEXT(unsynced);
     if (screens[0].title != title) {
         screens[0].title = title;
         rv_ui_refresh(self, "lyrics");
@@ -327,6 +428,8 @@ static void stop_tick_timer(void)
 static void release_state(void)
 {
     stop_tick_timer();
+    lyrics_controller = NULL;
+    wake_ticks = 0;
     if (state) {
         rv_free(self, state);
         state = NULL;
@@ -341,6 +444,32 @@ static void snap_to_active(struct lrc_state *st, int immediate)
     st->target_scroll_offset_px = target;
     if (immediate)
         st->scroll_offset_px = target;
+}
+
+/* Only renew running inactivity timers. Leave disabled timers, their periods
+ * and explicit sleep requests alone. No power setting needs restoring on exit. */
+static void renew_timer(void *timer)
+{
+    if (Timer_IsRunning(timer)) {
+        Timer_Stop(timer);
+        Timer_Start(timer);
+    }
+}
+
+static void keep_lyrics_awake(const struct lrc_state *st)
+{
+    if (!st->row_count || !lyrics_controller || !rv_player_playing())
+        return;
+
+    void *nav = Navigator_Get();
+    if (!nav || RV_FIELD(nav, Navigator_top_controller, void *) != lyrics_controller)
+        return;
+
+    uint8_t *power = PowerController_Instance;
+    if (power) {
+        renew_timer(power + PowerController_backlight_timer);
+        renew_timer(power + PowerController_idle_timer);
+    }
 }
 
 static void on_tick(void *arg)
@@ -384,6 +513,11 @@ static void on_tick(void *arg)
             dirty = 1;
     }
 
+    if (++wake_ticks >= 500U / TICK_MS) {
+        wake_ticks = 0;
+        keep_lyrics_awake(st);
+    }
+
     if (st->manual_scroll_ticks > 0U) {
         st->manual_scroll_ticks--;
         if (st->manual_scroll_ticks == 0U && st->has_synced_timestamps) {
@@ -409,6 +543,9 @@ static void opened(const struct rv_context *ctx)
 {
     release_state();
 
+    use_serif = rv_setting_get_int(self, FONT_KEY);
+    font_size = rv_setting_get_int(self, SIZE_KEY);
+    color_index = rv_setting_get_int(self, COLOR_KEY);
     state = rv_alloc(self, sizeof *state);
     if (!state)
         return;
@@ -450,6 +587,7 @@ static void opened(const struct rv_context *ctx)
         snap_to_active(state, 1);
     }
 
+    lyrics_controller = ctx ? ctx->controller : NULL;
     tick_timer = rv_timer_start(self, TICK_MS, 1, on_tick, NULL);
     rv_ui_invalidate(self, NULL);
 }
@@ -482,6 +620,11 @@ static void draw(const struct rv_context *ctx, int width, int height)
         return;
     }
 
+    if (layout_width != width) {
+        layout_width = width;
+        lrc_wrap_measured(state, width - 28, measure_char);
+        snap_to_active(state, 1);
+    }
     int center_y = (height - LRC_LINE_HEIGHT) / 2;
     for (uint32_t r = 0U; r < st->row_count; r++) {
         int y = center_y + (int)r * LRC_LINE_HEIGHT - st->scroll_offset_px;
@@ -501,12 +644,8 @@ static void draw(const struct rv_context *ctx, int width, int height)
 
         int active = (st->current_line != LRC_LINE_NONE &&
                       row->line_idx == st->current_line);
-        /* Wrapped lines must keep one uniform font size across every segment;
-         * passing large=1 per segment makes trailing short rows jump to RV_FONT_LARGE. */
-        int large = active && st->line_row_count[row->line_idx] <= 1U;
-        uint8_t color = active ? RV_CANVAS_ACCENT : RV_CANVAS_PARAGRAPH;
-        rv_canvas_text(&canvas, 10, y, width - 20, LRC_LINE_HEIGHT, seg,
-                       large, RV_ALIGN_CENTER, color);
+        draw_lyric(&canvas, y, seg, serif_line(st->lines[row->line_idx].text),
+                   active, st->line_row_count[row->line_idx] == 1U);
     }
 }
 
@@ -554,20 +693,23 @@ static int has_song_item(const struct rv_context *ctx)
 }
 
 static struct rv_screen screens[] = {
-    RV_SCREEN_CANVAS("lyrics", "Lyrics", draw, input,
+    RV_SCREEN_CANVAS("lyrics", RV_TEXT_MANIFEST_NAME, draw, input,
                      .opened = opened, .closed = closed),
+    RV_SCREEN_LIST("appearance", RV_TEXT_MANIFEST_NAME, appearance),
 };
 
 static const struct rv_menu_entry entries[] = {
-    RV_MENU_ENTRY(RV_MENU_SONG_CONTEXT, 0, RV_ROW_PUSH("Lyrics", "lyrics"),
+    RV_MENU_ENTRY(RV_MENU_SONG_CONTEXT, 0, RV_ROW_PUSH(RV_TEXT_MANIFEST_NAME, "lyrics"),
                   .available = has_song_item),
-    RV_MENU_ENTRY(RV_MENU_NOW_PLAYING_CONTEXT, 0, RV_ROW_PUSH("Lyrics", "lyrics")),
-    RV_MENU_ENTRY(RV_MENU_MUSIC, 0, RV_ROW_PUSH("Lyrics", "lyrics")),
+    RV_MENU_ENTRY(RV_MENU_NOW_PLAYING_CONTEXT, 0, RV_ROW_PUSH(RV_TEXT_MANIFEST_NAME, "lyrics")),
+    RV_MENU_ENTRY(RV_MENU_SETTINGS, 0, RV_ROW_PUSH(RV_TEXT_MANIFEST_NAME, "appearance")),
+    RV_MENU_ENTRY(RV_MENU_MUSIC, 0, RV_ROW_PUSH(RV_TEXT_MANIFEST_NAME, "lyrics")),
 };
 
 static const struct rv_descriptor extension = {
     .size = sizeof extension,
     .unload = release_state,
+    RV_SETTINGS(settings),
     RV_SCREENS(screens),
     RV_ENTRIES(entries),
 };
