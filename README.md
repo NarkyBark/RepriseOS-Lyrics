@@ -26,7 +26,7 @@ Use Python 3.11+, make, and Arm GNU Toolchain 14.2.Rel1 with `arm-none-eabi-gcc`
 
 ```sh
 git clone https://github.com/RepriseOS/repriseos.git ../lyrics-sdk
-git -C ../lyrics-sdk checkout 04434fc6cae3ed3a83b08ced0488639c419cc27e
+git -C ../lyrics-sdk checkout 52ebc1c6ee92d486da581d764d6498ed0f57aa2d
 make SDK="$PWD/../lyrics-sdk/rvx-sdk" CROSS_COMPILE=arm-none-eabi- all
 python3 tests/run.py ../lyrics-sdk/rvx-sdk
 ```
