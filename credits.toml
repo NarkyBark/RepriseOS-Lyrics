@@ -1,0 +1,14 @@
+[package]
+copyright = ["HonkyKong"]
+
+[[part]]
+name = "Original Lyrics extension"
+by = "0xAu"
+source = "https://github.com/aurelian-th/ipod-things"
+license = "GPL-3.0-only"
+
+[[part]]
+name = "DejaVu fonts"
+copyright = ["2003 by Bitstream, Inc. All Rights Reserved."]
+license = "LicenseRef-Bitstream-Vera"
+license_file = "FONT-LICENSE"
